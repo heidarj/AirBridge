@@ -96,6 +96,12 @@ namespace crypto {
     }
   };
 
+  enum class client_trust_status_t {
+    trusted,
+    pending_bootstrap,
+    denied,
+  };
+
   struct named_cert_t {
     std::string name;
     std::string uuid;
@@ -103,10 +109,16 @@ namespace crypto {
     std::string display_mode;
     std::list<command_entry_t> do_cmds;
     std::list<command_entry_t> undo_cmds;
-    PERM perm;
-    bool enable_legacy_ordering;
-    bool allow_client_commands;
-    bool always_use_virtual_display;
+    PERM perm {PERM::_no};
+    bool enable_legacy_ordering {true};
+    bool allow_client_commands {true};
+    bool always_use_virtual_display {false};
+    client_trust_status_t trust_status {client_trust_status_t::trusted};
+    std::string enrollment_method;
+    std::string cert_fingerprint;
+    std::string device_id;
+    std::string account_subject;
+    std::string app_attest_key_id;
   };
 
   using p_named_cert_t = std::shared_ptr<named_cert_t>;
@@ -130,6 +142,9 @@ namespace crypto {
   creds_t gen_creds(const std::string_view &cn, std::uint32_t key_bits);
 
   std::string_view signature(const x509_t &x);
+  std::string cert_fingerprint(const std::string_view &cert);
+  std::string_view to_string(client_trust_status_t status);
+  client_trust_status_t trust_status_from_string(const std::string_view &status);
 
   std::string rand(std::size_t bytes);
   std::string rand_alphabet(std::size_t bytes, const std::string_view &alphabet = std::string_view {"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!%&()=-"});

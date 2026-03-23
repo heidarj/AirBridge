@@ -6,11 +6,15 @@
 #define BOOST_BIND_GLOBAL_PLACEHOLDERS
 
 // standard includes
+#include <algorithm>
 #include <filesystem>
 #include <format>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <string>
+#include <unordered_map>
 
 // lib includes
 #include <boost/asio/ssl/context.hpp>
@@ -148,6 +152,9 @@ namespace nvhttp {
 
   // uniqueID, session
   std::unordered_map<std::string, pair_session_t> map_id_sess;
+  std::unordered_map<std::string, bootstrap_session_t> bootstrap_sessions;
+  std::mutex bootstrap_sessions_mutex;
+  apple_verification_hook_t apple_verification_hook;
   client_t client_root;
   std::atomic<uint32_t> session_id_counter;
 
@@ -203,6 +210,41 @@ namespace nvhttp {
     return commands;
   }
 
+  void save_state();
+  void load_state();
+
+  void normalize_named_cert(const p_named_cert_t &named_cert_p, std::string_view default_enrollment_method = "legacy_pin") {
+    if (named_cert_p->uuid.empty()) {
+      named_cert_p->uuid = uuid_util::uuid_t::generate().string();
+    }
+
+    if (named_cert_p->cert_fingerprint.empty()) {
+      named_cert_p->cert_fingerprint = crypto::cert_fingerprint(named_cert_p->cert);
+    }
+
+    if (named_cert_p->enrollment_method.empty()) {
+      named_cert_p->enrollment_method = std::string(default_enrollment_method);
+    }
+  }
+
+  void persist_client_state() {
+    if (!config::sunshine.flags[config::flag::FRESH_STATE]) {
+      save_state();
+      load_state();
+    }
+  }
+
+  void prune_expired_bootstrap_sessions_locked() {
+    auto now = std::chrono::steady_clock::now();
+    for (auto it = std::begin(bootstrap_sessions); it != std::end(bootstrap_sessions);) {
+      if (it->second.expires_at <= now) {
+        it = bootstrap_sessions.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+
   void save_state() {
     nlohmann::json root = nlohmann::json::object();
     // If the state file exists, try to read it.
@@ -252,6 +294,21 @@ namespace nvhttp {
         named_cert_node["enable_legacy_ordering"] = named_cert_p->enable_legacy_ordering;
         named_cert_node["allow_client_commands"] = named_cert_p->allow_client_commands;
         named_cert_node["always_use_virtual_display"] = named_cert_p->always_use_virtual_display;
+        named_cert_node["trust_status"] = crypto::to_string(named_cert_p->trust_status);
+        named_cert_node["enrollment_method"] = named_cert_p->enrollment_method;
+        named_cert_node["cert_fingerprint"] = named_cert_p->cert_fingerprint;
+
+        if (!named_cert_p->device_id.empty()) {
+          named_cert_node["device_id"] = named_cert_p->device_id;
+        }
+
+        if (!named_cert_p->account_subject.empty()) {
+          named_cert_node["account_subject"] = named_cert_p->account_subject;
+        }
+
+        if (!named_cert_p->app_attest_key_id.empty()) {
+          named_cert_node["app_attest_key_id"] = named_cert_p->app_attest_key_id;
+        }
 
         // Add "do" commands if available.
         if (!named_cert_p->do_cmds.empty()) {
@@ -331,6 +388,7 @@ namespace nvhttp {
             named_cert_p->enable_legacy_ordering = true;
             named_cert_p->allow_client_commands = true;
             named_cert_p->always_use_virtual_display = false;
+            normalize_named_cert(named_cert_p);
             client.named_devices.emplace_back(named_cert_p);
           }
         }
@@ -349,9 +407,16 @@ namespace nvhttp {
         named_cert_p->enable_legacy_ordering = el.value("enable_legacy_ordering", true);
         named_cert_p->allow_client_commands = el.value("allow_client_commands", true);
         named_cert_p->always_use_virtual_display = el.value("always_use_virtual_display", false);
+        named_cert_p->trust_status = crypto::trust_status_from_string(el.value("trust_status", "trusted"));
+        named_cert_p->enrollment_method = el.value("enrollment_method", "legacy_pin");
+        named_cert_p->cert_fingerprint = el.value("cert_fingerprint", "");
+        named_cert_p->device_id = el.value("device_id", "");
+        named_cert_p->account_subject = el.value("account_subject", "");
+        named_cert_p->app_attest_key_id = el.value("app_attest_key_id", "");
         // Load command entries for "do" and "undo" keys.
         named_cert_p->do_cmds = extract_command_entries(el, "do");
         named_cert_p->undo_cmds = extract_command_entries(el, "undo");
+        normalize_named_cert(named_cert_p);
         client.named_devices.emplace_back(named_cert_p);
       }
     }
@@ -366,17 +431,30 @@ namespace nvhttp {
   }
 
   void add_authorized_client(const p_named_cert_t& named_cert_p) {
-    client_t &client = client_root;
-    client.named_devices.push_back(named_cert_p);
+    normalize_named_cert(named_cert_p);
+    named_cert_p->trust_status = crypto::client_trust_status_t::trusted;
 
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
     system_tray::update_tray_paired(named_cert_p->name);
 #endif
 
-    if (!config::sunshine.flags[config::flag::FRESH_STATE]) {
-      save_state();
-      load_state();
-    }
+    upsert_client(named_cert_p);
+  }
+
+  void upsert_client(const p_named_cert_t &named_cert_p) {
+    client_t &client = client_root;
+    normalize_named_cert(named_cert_p, named_cert_p->enrollment_method.empty() ? "legacy_pin"sv : std::string_view {named_cert_p->enrollment_method});
+
+    client.named_devices.erase(
+      std::remove_if(std::begin(client.named_devices), std::end(client.named_devices), [&](const auto &existing_named_cert_p) {
+        return existing_named_cert_p->cert == named_cert_p->cert ||
+               (!named_cert_p->cert_fingerprint.empty() && existing_named_cert_p->cert_fingerprint == named_cert_p->cert_fingerprint);
+      }),
+      std::end(client.named_devices)
+    );
+    client.named_devices.push_back(named_cert_p);
+
+    persist_client_state();
   }
 
   std::shared_ptr<rtsp_stream::launch_session_t> make_launch_session(bool host_audio, bool input_only, const args_t &args, const crypto::named_cert_t* named_cert_p) {
@@ -662,8 +740,494 @@ namespace nvhttp {
     static auto constexpr to_string = "NONE"sv;
   };
 
+  client_auth_state_t get_client_auth_state(const crypto::named_cert_t *named_cert_p) {
+    if (named_cert_p == nullptr) {
+      return client_auth_state_t::missing;
+    }
+
+    switch (named_cert_p->trust_status) {
+      case crypto::client_trust_status_t::trusted:
+        return client_auth_state_t::trusted;
+      case crypto::client_trust_status_t::pending_bootstrap:
+        return client_auth_state_t::pending_bootstrap;
+      case crypto::client_trust_status_t::denied:
+        return client_auth_state_t::denied;
+    }
+
+    return client_auth_state_t::denied;
+  }
+
+  bool is_trusted_client(const crypto::named_cert_t *named_cert_p) {
+    return get_client_auth_state(named_cert_p) == client_auth_state_t::trusted;
+  }
+
+  bool is_bootstrap_eligible_client(const crypto::named_cert_t *named_cert_p) {
+    auto auth_state = get_client_auth_state(named_cert_p);
+    return auth_state == client_auth_state_t::trusted || auth_state == client_auth_state_t::pending_bootstrap;
+  }
+
+  std::optional<bootstrap_session_t> create_bootstrap_session(const crypto::named_cert_t *named_cert_p, std::chrono::milliseconds ttl) {
+    if (!is_bootstrap_eligible_client(named_cert_p)) {
+      return std::nullopt;
+    }
+
+    auto cert_fingerprint = named_cert_p->cert_fingerprint.empty() ? crypto::cert_fingerprint(named_cert_p->cert) : named_cert_p->cert_fingerprint;
+    if (cert_fingerprint.empty()) {
+      return std::nullopt;
+    }
+
+    auto now = std::chrono::steady_clock::now();
+    bootstrap_session_t session {
+      .challenge_id = crypto::rand_alphabet(32),
+      .challenge = util::hex(crypto::rand(32)).to_string(),
+      .cert_fingerprint = std::move(cert_fingerprint),
+      .issued_at = now,
+      .expires_at = now + ttl,
+    };
+
+    {
+      std::lock_guard lock(bootstrap_sessions_mutex);
+      prune_expired_bootstrap_sessions_locked();
+      bootstrap_sessions[session.challenge_id] = session;
+    }
+
+    return session;
+  }
+
+  bootstrap_session_validation_t validate_bootstrap_session(std::string_view challenge_id, std::string_view cert_fingerprint) {
+    std::lock_guard lock(bootstrap_sessions_mutex);
+
+    auto it = bootstrap_sessions.find(std::string(challenge_id));
+    if (it == std::end(bootstrap_sessions)) {
+      prune_expired_bootstrap_sessions_locked();
+      return bootstrap_session_validation_t::missing;
+    }
+
+    if (it->second.expires_at <= std::chrono::steady_clock::now()) {
+      bootstrap_sessions.erase(it);
+      return bootstrap_session_validation_t::expired;
+    }
+
+    if (it->second.cert_fingerprint != cert_fingerprint) {
+      return bootstrap_session_validation_t::fingerprint_mismatch;
+    }
+
+    return bootstrap_session_validation_t::ok;
+  }
+
+  bool remove_bootstrap_session(std::string_view challenge_id) {
+    std::lock_guard lock(bootstrap_sessions_mutex);
+    return bootstrap_sessions.erase(std::string(challenge_id)) > 0;
+  }
+
+  void clear_bootstrap_sessions() {
+    std::lock_guard lock(bootstrap_sessions_mutex);
+    bootstrap_sessions.clear();
+  }
+
+  std::optional<bootstrap_session_t> get_bootstrap_session(std::string_view challenge_id) {
+    std::lock_guard lock(bootstrap_sessions_mutex);
+
+    auto it = bootstrap_sessions.find(std::string(challenge_id));
+    if (it == std::end(bootstrap_sessions)) {
+      return std::nullopt;
+    }
+
+    if (it->second.expires_at <= std::chrono::steady_clock::now()) {
+      bootstrap_sessions.erase(it);
+      return std::nullopt;
+    }
+
+    return it->second;
+  }
+
   inline crypto::named_cert_t* get_verified_cert(req_https_t request) {
     return (crypto::named_cert_t*)request->userp.get();
+  }
+
+  bool is_non_trusted_client(const crypto::named_cert_t *named_cert_p, std::string_view action) {
+    if (is_trusted_client(named_cert_p)) {
+      return false;
+    }
+
+    BOOST_LOG(debug) << "Rejected non-trusted client for "sv << action;
+    return true;
+  }
+
+  std::string_view to_string(bootstrap_session_validation_t validation_result) {
+    switch (validation_result) {
+      case bootstrap_session_validation_t::ok:
+        return "ok"sv;
+      case bootstrap_session_validation_t::missing:
+        return "missing"sv;
+      case bootstrap_session_validation_t::expired:
+        return "expired"sv;
+      case bootstrap_session_validation_t::fingerprint_mismatch:
+        return "fingerprint_mismatch"sv;
+    }
+
+    return "missing"sv;
+  }
+
+  std::string_view to_string(apple_verification_status_t status) {
+    switch (status) {
+      case apple_verification_status_t::verified:
+        return "verified"sv;
+      case apple_verification_status_t::invalid_request:
+        return "invalid_request"sv;
+      case apple_verification_status_t::verification_failed:
+        return "verification_failed"sv;
+      case apple_verification_status_t::transient_error:
+        return "transient_error"sv;
+      case apple_verification_status_t::unsupported:
+        return "unsupported"sv;
+    }
+
+    return "unsupported"sv;
+  }
+
+  void write_json_response(resp_https_t response, SimpleWeb::StatusCode status_code, const nlohmann::json &body) {
+    SimpleWeb::CaseInsensitiveMultimap headers;
+    headers.emplace("Content-Type", "application/json");
+    response->write(status_code, body.dump(), headers);
+    response->close_connection_after_response = true;
+  }
+
+  std::optional<nlohmann::json> parse_json_body(req_https_t request, resp_https_t response) {
+    try {
+      auto content = request->content.string();
+      if (content.empty()) {
+        return nlohmann::json::object();
+      }
+
+      return nlohmann::json::parse(content);
+    } catch (const std::exception &error) {
+      nlohmann::json body {
+        {"status", false},
+        {"status_code", 400},
+        {"message", std::string("Invalid JSON body: ") + error.what()}
+      };
+      write_json_response(response, SimpleWeb::StatusCode::client_error_bad_request, body);
+      return std::nullopt;
+    }
+  }
+
+  apple_verification_result_t verify_apple_bootstrap_request(const apple_verification_request_t &request) {
+    if (request.assertion.empty()) {
+      return {
+        .status = apple_verification_status_t::invalid_request,
+        .message = "Missing or invalid assertion",
+      };
+    }
+
+    if (request.app_attest_key_id.empty()) {
+      return {
+        .status = apple_verification_status_t::invalid_request,
+        .message = "Missing or invalid app_attest_key_id",
+      };
+    }
+
+    if (apple_verification_hook) {
+      return apple_verification_hook(request);
+    }
+
+    return {
+      .status = apple_verification_status_t::unsupported,
+      .message = "Apple bootstrap verification is not configured yet",
+      .account_subject = request.account_subject,
+      .app_attest_key_id = request.app_attest_key_id,
+    };
+  }
+
+  void set_apple_verification_hook(apple_verification_hook_t hook) {
+    apple_verification_hook = std::move(hook);
+  }
+
+  void clear_apple_verification_hook() {
+    apple_verification_hook = nullptr;
+  }
+
+  bool promote_pending_client_to_trusted(
+    std::string_view cert_fingerprint,
+    std::string_view enrollment_method,
+    std::string_view account_subject,
+    std::string_view app_attest_key_id
+  ) {
+    for (auto &named_cert_p : client_root.named_devices) {
+      if (named_cert_p->cert_fingerprint == cert_fingerprint) {
+        if (named_cert_p->trust_status == crypto::client_trust_status_t::denied) {
+          return false;
+        }
+
+        named_cert_p->trust_status = crypto::client_trust_status_t::trusted;
+        if (!enrollment_method.empty()) {
+          named_cert_p->enrollment_method = std::string(enrollment_method);
+        }
+        if (!account_subject.empty()) {
+          named_cert_p->account_subject = std::string(account_subject);
+        }
+        if (!app_attest_key_id.empty()) {
+          named_cert_p->app_attest_key_id = std::string(app_attest_key_id);
+        }
+        persist_client_state();
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  apple_activation_result_t activate_pending_client(const crypto::named_cert_t *named_cert_p, const nlohmann::json &body) {
+    if (!is_bootstrap_eligible_client(named_cert_p)) {
+      return {
+        .status_code = SimpleWeb::StatusCode::client_error_unauthorized,
+        .body = nlohmann::json {
+          {"status", false},
+          {"status_code", 401},
+          {"message", "Client is not eligible for bootstrap activation"}
+        },
+        .promoted = false,
+      };
+    }
+
+    if (!body.contains("challenge_id") || !body["challenge_id"].is_string()) {
+      return {
+        .status_code = SimpleWeb::StatusCode::client_error_bad_request,
+        .body = nlohmann::json {
+          {"status", false},
+          {"status_code", 400},
+          {"message", "Missing or invalid challenge_id"}
+        },
+        .promoted = false,
+      };
+    }
+
+    auto cert_fingerprint = named_cert_p->cert_fingerprint.empty() ? crypto::cert_fingerprint(named_cert_p->cert) : named_cert_p->cert_fingerprint;
+    auto challenge_id = body["challenge_id"].get<std::string>();
+    auto validation_result = validate_bootstrap_session(challenge_id, cert_fingerprint);
+    if (validation_result != bootstrap_session_validation_t::ok) {
+      auto status_code = validation_result == bootstrap_session_validation_t::fingerprint_mismatch ?
+        SimpleWeb::StatusCode::client_error_forbidden :
+        SimpleWeb::StatusCode::client_error_bad_request;
+
+      return {
+        .status_code = status_code,
+        .body = nlohmann::json {
+          {"status", false},
+          {"status_code", validation_result == bootstrap_session_validation_t::fingerprint_mismatch ? 403 : 400},
+          {"message", "Bootstrap session validation failed"},
+          {"validation_state", to_string(validation_result)},
+          {"device_trust_state", "pending_bootstrap"}
+        },
+        .promoted = false,
+      };
+    }
+
+    auto session = get_bootstrap_session(challenge_id);
+    if (!session) {
+      return {
+        .status_code = SimpleWeb::StatusCode::client_error_bad_request,
+        .body = nlohmann::json {
+          {"status", false},
+          {"status_code", 400},
+          {"message", "Bootstrap session is no longer available"},
+          {"validation_state", "missing"},
+          {"device_trust_state", "pending_bootstrap"}
+        },
+        .promoted = false,
+      };
+    }
+
+    apple_verification_request_t verification_request {
+      .challenge_id = challenge_id,
+      .challenge = session->challenge,
+      .cert_fingerprint = cert_fingerprint,
+      .assertion = body.value("assertion", ""),
+      .app_attest_key_id = body.value("app_attest_key_id", ""),
+      .account_subject = body.value("account_subject", ""),
+    };
+
+    auto verification_result = verify_apple_bootstrap_request(verification_request);
+    switch (verification_result.status) {
+      case apple_verification_status_t::verified: {
+        auto account_subject = verification_result.account_subject.empty() ? verification_request.account_subject : verification_result.account_subject;
+        auto app_attest_key_id = verification_result.app_attest_key_id.empty() ? verification_request.app_attest_key_id : verification_result.app_attest_key_id;
+
+        if (!promote_pending_client_to_trusted(cert_fingerprint, "apple_app_attest", account_subject, app_attest_key_id)) {
+          BOOST_LOG(warning) << "Apple bootstrap verification succeeded but trust promotion failed for cert fingerprint "sv << cert_fingerprint;
+          return {
+            .status_code = SimpleWeb::StatusCode::server_error_internal_server_error,
+            .body = nlohmann::json {
+              {"status", false},
+              {"status_code", 500},
+              {"message", "Apple bootstrap verification succeeded but trust promotion failed"},
+              {"verification_state", to_string(verification_result.status)},
+              {"device_trust_state", "pending_bootstrap"}
+            },
+            .promoted = false,
+          };
+        }
+
+        remove_bootstrap_session(challenge_id);
+        BOOST_LOG(info) << "Apple bootstrap activation promoted cert fingerprint "sv << cert_fingerprint;
+        return {
+          .status_code = SimpleWeb::StatusCode::success_ok,
+          .body = nlohmann::json {
+            {"status", true},
+            {"status_code", 200},
+            {"message", "Apple bootstrap activation verified"},
+            {"verification_state", to_string(verification_result.status)},
+            {"device_trust_state", "trusted"},
+            {"challenge_id", challenge_id},
+            {"cert_fingerprint", cert_fingerprint},
+            {"account_subject", account_subject},
+            {"app_attest_key_id", app_attest_key_id}
+          },
+          .promoted = true,
+        };
+      }
+      case apple_verification_status_t::invalid_request:
+        BOOST_LOG(debug) << "Apple bootstrap activation rejected invalid verification payload for cert fingerprint "sv << cert_fingerprint;
+        return {
+          .status_code = SimpleWeb::StatusCode::client_error_bad_request,
+          .body = nlohmann::json {
+            {"status", false},
+            {"status_code", 400},
+            {"message", verification_result.message},
+            {"verification_state", to_string(verification_result.status)},
+            {"device_trust_state", "pending_bootstrap"},
+            {"can_retry", true}
+          },
+          .promoted = false,
+        };
+      case apple_verification_status_t::verification_failed:
+        BOOST_LOG(warning) << "Apple bootstrap verification failed for cert fingerprint "sv << cert_fingerprint;
+        return {
+          .status_code = SimpleWeb::StatusCode::client_error_forbidden,
+          .body = nlohmann::json {
+            {"status", false},
+            {"status_code", 403},
+            {"message", verification_result.message},
+            {"verification_state", to_string(verification_result.status)},
+            {"device_trust_state", "pending_bootstrap"},
+            {"can_retry", true}
+          },
+          .promoted = false,
+        };
+      case apple_verification_status_t::transient_error:
+        BOOST_LOG(warning) << "Apple bootstrap verification hit a transient error for cert fingerprint "sv << cert_fingerprint;
+        return {
+          .status_code = SimpleWeb::StatusCode::server_error_service_unavailable,
+          .body = nlohmann::json {
+            {"status", false},
+            {"status_code", 503},
+            {"message", verification_result.message},
+            {"verification_state", to_string(verification_result.status)},
+            {"device_trust_state", "pending_bootstrap"},
+            {"can_retry", true}
+          },
+          .promoted = false,
+        };
+      case apple_verification_status_t::unsupported:
+        return {
+          .status_code = SimpleWeb::StatusCode::server_error_not_implemented,
+          .body = nlohmann::json {
+            {"status", false},
+            {"status_code", 501},
+            {"message", verification_result.message},
+            {"verification_state", to_string(verification_result.status)},
+            {"device_trust_state", "pending_bootstrap"},
+            {"challenge_id", challenge_id},
+            {"cert_fingerprint", cert_fingerprint},
+            {"can_retry", true}
+          },
+          .promoted = false,
+        };
+    }
+
+    return {
+      .status_code = SimpleWeb::StatusCode::server_error_internal_server_error,
+      .body = nlohmann::json {
+        {"status", false},
+        {"status_code", 500},
+        {"message", "Unhandled Apple verification result"},
+        {"device_trust_state", "pending_bootstrap"}
+      },
+      .promoted = false,
+    };
+  }
+
+  void apple_bootstrap_challenge(resp_https_t response, req_https_t request) {
+    print_req<SunshineHTTPS>(request);
+
+    auto named_cert_p = get_verified_cert(request);
+    if (!is_bootstrap_eligible_client(named_cert_p)) {
+      BOOST_LOG(debug) << "Rejected bootstrap challenge access for non-eligible client"sv;
+      response->write(SimpleWeb::StatusCode::client_error_unauthorized);
+      response->close_connection_after_response = true;
+      return;
+    }
+
+    auto body = parse_json_body(request, response);
+    if (!body) {
+      return;
+    }
+
+    auto session = create_bootstrap_session(named_cert_p);
+    if (!session) {
+      nlohmann::json error_body {
+        {"status", false},
+        {"status_code", 400},
+        {"message", "Unable to create bootstrap session"}
+      };
+      write_json_response(response, SimpleWeb::StatusCode::client_error_bad_request, error_body);
+      return;
+    }
+
+    nlohmann::json response_body {
+      {"status", true},
+      {"status_code", 200},
+      {"challenge_id", session->challenge_id},
+      {"challenge", session->challenge},
+      {"cert_fingerprint", session->cert_fingerprint},
+      {"expires_in_ms", std::chrono::duration_cast<std::chrono::milliseconds>(session->expires_at - session->issued_at).count()},
+      {"auth_state", [named_cert_p]() {
+        switch (get_client_auth_state(named_cert_p)) {
+          case client_auth_state_t::trusted:
+            return "trusted";
+          case client_auth_state_t::pending_bootstrap:
+            return "pending_bootstrap";
+          case client_auth_state_t::denied:
+            return "denied";
+          case client_auth_state_t::missing:
+            return "missing";
+        }
+
+        return "denied";
+      }()}
+    };
+
+    write_json_response(response, SimpleWeb::StatusCode::success_ok, response_body);
+  }
+
+  void apple_bootstrap_activate(resp_https_t response, req_https_t request) {
+    print_req<SunshineHTTPS>(request);
+
+    auto named_cert_p = get_verified_cert(request);
+    if (!is_bootstrap_eligible_client(named_cert_p)) {
+      BOOST_LOG(debug) << "Rejected bootstrap activate access for non-eligible client"sv;
+      response->write(SimpleWeb::StatusCode::client_error_unauthorized);
+      response->close_connection_after_response = true;
+      return;
+    }
+
+    auto body = parse_json_body(request, response);
+    if (!body) {
+      return;
+    }
+
+    auto activation_result = activate_pending_client(named_cert_p, *body);
+    write_json_response(response, activation_result.status_code, activation_result.body);
   }
 
   template <class T>
@@ -913,6 +1477,11 @@ namespace nvhttp {
       tree.put("root.mac", platf::get_mac_address(net::addr_to_normalized_string(local_endpoint.address())));
 
       auto named_cert_p = get_verified_cert(request);
+      if (is_non_trusted_client(named_cert_p, "serverinfo"sv)) {
+        tree.put("root.<xmlattr>.status_code", 401);
+        tree.put("root.<xmlattr>.status_message", "Device is not trusted");
+        return;
+      }
       if (!!(named_cert_p->perm & PERM::server_cmd)) {
         pt::ptree& root_node = tree.get_child("root");
 
@@ -1026,6 +1595,21 @@ namespace nvhttp {
       named_cert_node["enable_legacy_ordering"] = named_cert->enable_legacy_ordering;
       named_cert_node["allow_client_commands"] = named_cert->allow_client_commands;
       named_cert_node["always_use_virtual_display"] = named_cert->always_use_virtual_display;
+      named_cert_node["trust_status"] = crypto::to_string(named_cert->trust_status);
+      named_cert_node["enrollment_method"] = named_cert->enrollment_method;
+      named_cert_node["cert_fingerprint"] = named_cert->cert_fingerprint;
+
+      if (!named_cert->device_id.empty()) {
+        named_cert_node["device_id"] = named_cert->device_id;
+      }
+
+      if (!named_cert->account_subject.empty()) {
+        named_cert_node["account_subject"] = named_cert->account_subject;
+      }
+
+      if (!named_cert->app_attest_key_id.empty()) {
+        named_cert_node["app_attest_key_id"] = named_cert->app_attest_key_id;
+      }
 
       // Add "do" commands if available
       if (!named_cert->do_cmds.empty()) {
@@ -1084,6 +1668,11 @@ namespace nvhttp {
     apps.put("<xmlattr>.status_code", 200);
 
     auto named_cert_p = get_verified_cert(request);
+    if (is_non_trusted_client(named_cert_p, "applist"sv)) {
+      apps.put("<xmlattr>.status_code", 401);
+      apps.put("<xmlattr>.status_message", "Device is not trusted");
+      return;
+    }
     if (!!(named_cert_p->perm & PERM::_all_actions)) {
       auto current_appid = proc::proc.running();
       auto should_hide_inactive_apps = config::input.enable_input_only_mode && current_appid > 0 && current_appid != proc::input_only_app_id;
@@ -1170,6 +1759,12 @@ namespace nvhttp {
     bool is_input_only = config::input.enable_input_only_mode && (appid == proc::input_only_app_id || (appuuid_str == REMOTE_INPUT_UUID));
 
     auto named_cert_p = get_verified_cert(request);
+    if (is_non_trusted_client(named_cert_p, "launch"sv)) {
+      tree.put("root.resume", 0);
+      tree.put("root.<xmlattr>.status_code", 401);
+      tree.put("root.<xmlattr>.status_message", "Device is not trusted");
+      return;
+    }
     auto perm = PERM::launch;
 
     BOOST_LOG(verbose) << "Launching app [" << appid_str << "] with UUID [" << appuuid_str << "]";
@@ -1358,6 +1953,12 @@ namespace nvhttp {
     });
 
     auto named_cert_p = get_verified_cert(request);
+    if (is_non_trusted_client(named_cert_p, "resume"sv)) {
+      tree.put("root.resume", 0);
+      tree.put("root.<xmlattr>.status_code", 401);
+      tree.put("root.<xmlattr>.status_message", "Device is not trusted");
+      return;
+    }
     if (!(named_cert_p->perm & PERM::_allow_view)) {
       BOOST_LOG(debug) << "Permission ViewApp denied for [" << named_cert_p->name << "] (" << (uint32_t)named_cert_p->perm << ")";
 
@@ -1469,6 +2070,12 @@ namespace nvhttp {
     });
 
     auto named_cert_p = get_verified_cert(request);
+    if (is_non_trusted_client(named_cert_p, "cancel"sv)) {
+      tree.put("root.resume", 0);
+      tree.put("root.<xmlattr>.status_code", 401);
+      tree.put("root.<xmlattr>.status_message", "Device is not trusted");
+      return;
+    }
     if (!(named_cert_p->perm & PERM::launch)) {
       BOOST_LOG(debug) << "Permission CancelApp denied for [" << named_cert_p->name << "] (" << (uint32_t)named_cert_p->perm << ")";
 
@@ -1501,6 +2108,12 @@ namespace nvhttp {
     });
 
     auto named_cert_p = get_verified_cert(request);
+    if (is_non_trusted_client(named_cert_p, "appasset"sv)) {
+      fg.disable();
+      response->write(SimpleWeb::StatusCode::client_error_unauthorized);
+      response->close_connection_after_response = true;
+      return;
+    }
 
     if (!(named_cert_p->perm & PERM::_all_actions)) {
       BOOST_LOG(debug) << "Permission Get AppAsset denied for [" << named_cert_p->name << "] (" << (uint32_t)named_cert_p->perm << ")";
@@ -1527,6 +2140,11 @@ namespace nvhttp {
     print_req<SunshineHTTPS>(request);
 
     auto named_cert_p = get_verified_cert(request);
+    if (is_non_trusted_client(named_cert_p, "getClipboard"sv)) {
+      response->write(SimpleWeb::StatusCode::client_error_unauthorized);
+      response->close_connection_after_response = true;
+      return;
+    }
 
     if (
       !(named_cert_p->perm & PERM::_allow_view)
@@ -1575,6 +2193,11 @@ namespace nvhttp {
     print_req<SunshineHTTPS>(request);
 
     auto named_cert_p = get_verified_cert(request);
+    if (is_non_trusted_client(named_cert_p, "setClipboard"sv)) {
+      response->write(SimpleWeb::StatusCode::client_error_unauthorized);
+      response->close_connection_after_response = true;
+      return;
+    }
 
     if (
       !(named_cert_p->perm & PERM::_allow_view)
@@ -1680,7 +2303,20 @@ namespace nvhttp {
         X509_NAME_oneline(X509_get_subject_name(x509.get()), subject_name, sizeof(subject_name));
 
         if (verified) {
-          BOOST_LOG(debug) << subject_name << " -- "sv << "verified, device name: "sv << named_cert_p->name;
+          BOOST_LOG(debug) << subject_name << " -- verified, device name: "sv << named_cert_p->name << ", auth state: "sv << [named_cert_p]() {
+            switch (get_client_auth_state(named_cert_p.get())) {
+              case client_auth_state_t::trusted:
+                return "trusted";
+              case client_auth_state_t::pending_bootstrap:
+                return "pending_bootstrap";
+              case client_auth_state_t::denied:
+                return "denied";
+              case client_auth_state_t::missing:
+                return "missing";
+            }
+
+            return "denied";
+          }();
         } else {
           BOOST_LOG(debug) << subject_name << " -- "sv << "denied"sv;
         }
@@ -1715,6 +2351,7 @@ namespace nvhttp {
     };
 
     https_server.default_resource["GET"] = not_found<SunshineHTTPS>;
+    https_server.default_resource["POST"] = not_found<SunshineHTTPS>;
     https_server.resource["^/serverinfo$"]["GET"] = serverinfo<SunshineHTTPS>;
     https_server.resource["^/pair$"]["GET"] = pair<SunshineHTTPS>;
     https_server.resource["^/applist$"]["GET"] = applist;
@@ -1728,6 +2365,12 @@ namespace nvhttp {
     https_server.resource["^/cancel$"]["GET"] = cancel;
     https_server.resource["^/actions/clipboard$"]["GET"] = getClipboard;
     https_server.resource["^/actions/clipboard$"]["POST"] = setClipboard;
+    https_server.resource["^/api/apple/bootstrap/challenge$"]["POST"] = [](auto resp, auto req) {
+      apple_bootstrap_challenge(resp, req);
+    };
+    https_server.resource["^/api/apple/bootstrap/activate$"]["POST"] = [](auto resp, auto req) {
+      apple_bootstrap_activate(resp, req);
+    };
 
     https_server.config.reuse_address = true;
     https_server.config.address = net::af_to_any_address_string(address_family);
@@ -1868,8 +2511,7 @@ namespace nvhttp {
       }
     }
 
-    save_state();
-    load_state();
+  persist_client_state();
 
     if (removed) {
       auto session = rtsp_stream::find_session(uuid);

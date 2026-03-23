@@ -6,9 +6,11 @@
 #pragma once
 
 // standard includes
-#include <string>
 #include <chrono>
+#include <functional>
 #include <list>
+#include <optional>
+#include <string>
 
 // lib includes
 #include <boost/property_tree/ptree.hpp>
@@ -53,6 +55,61 @@ namespace nvhttp {
   constexpr auto PORT_HTTPS = -5;
 
   constexpr auto OTP_EXPIRE_DURATION = 180s;
+  constexpr auto BOOTSTRAP_CHALLENGE_TTL = 60s;
+
+  enum class client_auth_state_t {
+    missing,
+    denied,
+    pending_bootstrap,
+    trusted,
+  };
+
+  struct bootstrap_session_t {
+    std::string challenge_id;
+    std::string challenge;
+    std::string cert_fingerprint;
+    std::chrono::steady_clock::time_point issued_at;
+    std::chrono::steady_clock::time_point expires_at;
+  };
+
+  enum class bootstrap_session_validation_t {
+    ok,
+    missing,
+    expired,
+    fingerprint_mismatch,
+  };
+
+  enum class apple_verification_status_t {
+    verified,
+    invalid_request,
+    verification_failed,
+    transient_error,
+    unsupported,
+  };
+
+  struct apple_verification_request_t {
+    std::string challenge_id;
+    std::string challenge;
+    std::string cert_fingerprint;
+    std::string assertion;
+    std::string app_attest_key_id;
+    std::string account_subject;
+  };
+
+  struct apple_verification_result_t {
+    apple_verification_status_t status;
+    std::string message;
+    std::string account_subject;
+    std::string app_attest_key_id;
+  };
+
+  struct apple_activation_result_t {
+    SimpleWeb::StatusCode status_code;
+    nlohmann::json body;
+    bool promoted;
+  };
+
+  using apple_verification_hook_t = std::function<apple_verification_result_t(const apple_verification_request_t &request)>;
 
   /**
    * @brief Start the nvhttp server.
@@ -61,6 +118,19 @@ namespace nvhttp {
    * @examples_end
    */
   void start();
+
+  client_auth_state_t get_client_auth_state(const crypto::named_cert_t *named_cert_p);
+  bool is_trusted_client(const crypto::named_cert_t *named_cert_p);
+  bool is_bootstrap_eligible_client(const crypto::named_cert_t *named_cert_p);
+  std::optional<bootstrap_session_t> create_bootstrap_session(const crypto::named_cert_t *named_cert_p, std::chrono::milliseconds ttl = BOOTSTRAP_CHALLENGE_TTL);
+  bootstrap_session_validation_t validate_bootstrap_session(std::string_view challenge_id, std::string_view cert_fingerprint);
+  bool remove_bootstrap_session(std::string_view challenge_id);
+  void clear_bootstrap_sessions();
+  apple_activation_result_t activate_pending_client(const crypto::named_cert_t *named_cert_p, const nlohmann::json &body);
+  std::string_view to_string(apple_verification_status_t status);
+  void set_apple_verification_hook(apple_verification_hook_t hook);
+  void clear_apple_verification_hook();
+  void upsert_client(const crypto::p_named_cert_t &named_cert_p);
 
   std::string
   get_arg(const args_t &args, const char *name, const char *default_value = nullptr);

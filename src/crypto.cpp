@@ -12,10 +12,56 @@
 namespace crypto {
   using asn1_string_t = util::safe_ptr<ASN1_STRING, ASN1_STRING_free>;
 
+  std::string_view to_string(client_trust_status_t status) {
+    using namespace std::literals;
+
+    switch (status) {
+      case client_trust_status_t::trusted:
+        return "trusted"sv;
+      case client_trust_status_t::pending_bootstrap:
+        return "pending_bootstrap"sv;
+      case client_trust_status_t::denied:
+        return "denied"sv;
+    }
+
+    return "trusted"sv;
+  }
+
+  client_trust_status_t trust_status_from_string(const std::string_view &status) {
+    if (status == "pending_bootstrap") {
+      return client_trust_status_t::pending_bootstrap;
+    }
+
+    if (status == "denied") {
+      return client_trust_status_t::denied;
+    }
+
+    return client_trust_status_t::trusted;
+  }
+
+  std::string cert_fingerprint(const std::string_view &cert) {
+    auto cert_x509 = x509(cert);
+    if (!cert_x509) {
+      return {};
+    }
+
+    unsigned char digest[EVP_MAX_MD_SIZE] {};
+    unsigned int digest_len = 0;
+    if (X509_digest(cert_x509.get(), EVP_sha256(), digest, &digest_len) != 1) {
+      return {};
+    }
+
+    return "sha256:" + util::hex_vec(digest, digest + digest_len);
+  }
+
   cert_chain_t::cert_chain_t():
       _certs {}, _cert_ctx { X509_STORE_CTX_new() } {
   }
   void cert_chain_t::add(p_named_cert_t& named_cert_p) {
+    if (named_cert_p->trust_status == client_trust_status_t::denied) {
+      return;
+    }
+
     x509_store_t x509_store { X509_STORE_new() };
 
     X509_STORE_add_cert(x509_store.get(), x509(named_cert_p->cert).get());
@@ -57,6 +103,10 @@ namespace crypto {
   const char * cert_chain_t::verify(x509_t::element_type *cert, p_named_cert_t& named_cert_out) {
     int err_code = 0;
     for (auto &[named_cert_p, x509_store] : _certs) {
+      if (named_cert_p->trust_status == client_trust_status_t::denied) {
+        continue;
+      }
+
       auto fg = util::fail_guard([this]() {
         X509_STORE_CTX_cleanup(_cert_ctx.get());
       });
