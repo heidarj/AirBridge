@@ -91,9 +91,13 @@ namespace nvhttp {
     std::string challenge_id;
     std::string challenge;
     std::string cert_fingerprint;
+    std::string attestation;
     std::string assertion;
+    std::string client_data;
     std::string app_attest_key_id;
     std::string account_subject;
+    std::string known_app_attest_public_key_pem;
+    std::optional<uint32_t> known_app_attest_counter;
   };
 
   struct apple_verification_result_t {
@@ -101,6 +105,10 @@ namespace nvhttp {
     std::string message;
     std::string account_subject;
     std::string app_attest_key_id;
+    std::string app_attest_public_key_pem;
+    std::string app_attest_receipt;
+    std::string app_attest_environment;
+    std::optional<uint32_t> app_attest_counter;
   };
 
   struct apple_activation_result_t {

@@ -119,6 +119,16 @@ namespace crypto {
     std::string device_id;
     std::string account_subject;
     std::string app_attest_key_id;
+    std::string platform;
+    std::string app_version;
+    std::string cloudkit_record_name;
+    std::string cloudkit_zone;
+    std::string cloudkit_owner_record_name;
+    std::string cloudkit_last_sync;
+    std::string app_attest_environment;
+    std::string app_attest_public_key_pem;
+    std::string app_attest_receipt;
+    uint32_t app_attest_counter {0};
   };
 
   using p_named_cert_t = std::shared_ptr<named_cert_t>;

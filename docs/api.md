@@ -24,6 +24,18 @@ basic authentication with the admin username and password.
 ## GET /api/clients/list
 @copydoc confighttp::getClients()
 
+## GET /api/apple/cloudkit/status
+Returns the host-side CloudKit auth status used by the Apple bootstrap flow.
+
+## POST /api/apple/cloudkit/auth/start
+Starts the host-side Apple CloudKit auth flow and returns the browser URL used for the localhost callback flow.
+
+## GET /api/apple/cloudkit/callback
+Completes the host-side Apple CloudKit auth flow after the browser redirects back to the local server.
+
+## POST /api/apple/cloudkit/sync
+Forces a CloudKit pending-device sync and imports pending Apple devices into the local trusted-device state as `pending_bootstrap` records.
+
 ## POST /api/clients/unpair
 @copydoc confighttp::unpair()
 
@@ -38,6 +50,12 @@ basic authentication with the admin username and password.
 
 ## POST /api/config
 @copydoc confighttp::saveConfig()
+
+## POST /api/apple/bootstrap/challenge
+Issues a short-lived bootstrap challenge bound to the presented Apollo client certificate fingerprint.
+
+## POST /api/apple/bootstrap/activate
+Completes Apple bootstrap activation using the pending CloudKit registration and App Attest material. First activation supports App Attest attestation, and later proof points may use App Attest assertions with `client_data`.
 
 ## POST /api/covers/upload
 @copydoc confighttp::uploadCover()

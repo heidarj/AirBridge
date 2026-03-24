@@ -549,6 +549,49 @@ namespace config {
     {},  // external_ip
   };
 
+  apple_t apple {
+    false,  // bootstrap_enabled
+    {},  // expected_team_id
+    {},  // expected_bundle_id
+    "production",  // app_attest_environment
+    {},  // app_attest_root_cert
+
+    {},  // cloudkit_container_id
+    "production",  // cloudkit_environment
+    "PendingDevice",  // cloudkit_record_type
+    {},  // cloudkit_zone
+
+    "certificate",  // cloudkit_certificate_field
+    "certificateFingerprint",  // cloudkit_certificate_fingerprint_field
+    "deviceId",  // cloudkit_device_id_field
+    "deviceName",  // cloudkit_device_name_field
+    "accountSubject",  // cloudkit_account_subject_field
+    "appAttestKeyId",  // cloudkit_app_attest_key_id_field
+    "platform",  // cloudkit_platform_field
+    "appVersion",  // cloudkit_app_version_field
+
+    {},  // cloudkit_auth_url
+    {},  // cloudkit_token_url
+    {},  // cloudkit_client_id
+    {},  // cloudkit_client_secret
+    {},  // cloudkit_scope
+    "/api/apple/cloudkit/callback",  // cloudkit_redirect_path
+    {},  // cloudkit_auth_header_name
+    {},  // cloudkit_auth_header_value
+    {},  // cloudkit_access_token
+    {},  // cloudkit_refresh_token
+    {},  // cloudkit_id_token
+    {},  // cloudkit_web_auth_token
+    {},  // cloudkit_cookie_header
+    {},  // cloudkit_owner_record_name
+    {},  // cloudkit_owner_subject
+    platf::appdata().string() + "/apple_cloudkit_session.json",  // cloudkit_session_file
+
+    300s,  // cloudkit_sync_interval
+    true,  // cloudkit_periodic_sync
+    true,  // cloudkit_auto_open_browser
+  };
+
   input_t input {
     {
       {0x10, 0xA0},
@@ -1221,6 +1264,50 @@ namespace config {
     path_f(vars, "credentials_file", config::sunshine.credentials_file);
 
     string_f(vars, "external_ip", nvhttp.external_ip);
+    bool_f(vars, "apple_bootstrap_enabled", apple.bootstrap_enabled);
+    string_f(vars, "apple_expected_team_id", apple.expected_team_id);
+    string_f(vars, "apple_expected_bundle_id", apple.expected_bundle_id);
+    string_f(vars, "apple_app_attest_environment", apple.app_attest_environment);
+    path_f(vars, "apple_app_attest_root_cert", apple.app_attest_root_cert);
+
+    string_f(vars, "apple_cloudkit_container_id", apple.cloudkit_container_id);
+    string_f(vars, "apple_cloudkit_environment", apple.cloudkit_environment);
+    string_f(vars, "apple_cloudkit_record_type", apple.cloudkit_record_type);
+    string_f(vars, "apple_cloudkit_zone", apple.cloudkit_zone);
+    string_f(vars, "apple_cloudkit_certificate_field", apple.cloudkit_certificate_field);
+    string_f(vars, "apple_cloudkit_certificate_fingerprint_field", apple.cloudkit_certificate_fingerprint_field);
+    string_f(vars, "apple_cloudkit_device_id_field", apple.cloudkit_device_id_field);
+    string_f(vars, "apple_cloudkit_device_name_field", apple.cloudkit_device_name_field);
+    string_f(vars, "apple_cloudkit_account_subject_field", apple.cloudkit_account_subject_field);
+    string_f(vars, "apple_cloudkit_app_attest_key_id_field", apple.cloudkit_app_attest_key_id_field);
+    string_f(vars, "apple_cloudkit_platform_field", apple.cloudkit_platform_field);
+    string_f(vars, "apple_cloudkit_app_version_field", apple.cloudkit_app_version_field);
+
+    string_f(vars, "apple_cloudkit_auth_url", apple.cloudkit_auth_url);
+    string_f(vars, "apple_cloudkit_token_url", apple.cloudkit_token_url);
+    string_f(vars, "apple_cloudkit_client_id", apple.cloudkit_client_id);
+    string_f(vars, "apple_cloudkit_client_secret", apple.cloudkit_client_secret);
+    string_f(vars, "apple_cloudkit_scope", apple.cloudkit_scope);
+    string_f(vars, "apple_cloudkit_redirect_path", apple.cloudkit_redirect_path);
+    string_f(vars, "apple_cloudkit_auth_header_name", apple.cloudkit_auth_header_name);
+    string_f(vars, "apple_cloudkit_auth_header_value", apple.cloudkit_auth_header_value);
+    string_f(vars, "apple_cloudkit_access_token", apple.cloudkit_access_token);
+    string_f(vars, "apple_cloudkit_refresh_token", apple.cloudkit_refresh_token);
+    string_f(vars, "apple_cloudkit_id_token", apple.cloudkit_id_token);
+    string_f(vars, "apple_cloudkit_web_auth_token", apple.cloudkit_web_auth_token);
+    string_f(vars, "apple_cloudkit_cookie_header", apple.cloudkit_cookie_header);
+    string_f(vars, "apple_cloudkit_owner_record_name", apple.cloudkit_owner_record_name);
+    string_f(vars, "apple_cloudkit_owner_subject", apple.cloudkit_owner_subject);
+    string_f(vars, "apple_cloudkit_session_file", apple.cloudkit_session_file);
+    {
+      int sync_interval = -1;
+      int_between_f(vars, "apple_cloudkit_sync_interval_seconds", sync_interval, {0, std::numeric_limits<int>::max()});
+      if (sync_interval >= 0) {
+        apple.cloudkit_sync_interval = std::chrono::seconds {sync_interval};
+      }
+    }
+    bool_f(vars, "apple_cloudkit_periodic_sync", apple.cloudkit_periodic_sync);
+    bool_f(vars, "apple_cloudkit_auto_open_browser", apple.cloudkit_auto_open_browser);
     list_prep_cmd_f(vars, "global_prep_cmd", config::sunshine.prep_cmds);
     list_prep_cmd_f(vars, "global_state_cmd", config::sunshine.state_cmds);
     list_server_cmd_f(vars, "server_cmd", config::sunshine.server_cmds);

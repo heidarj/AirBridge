@@ -191,6 +191,49 @@ namespace config {
     std::string external_ip;
   };
 
+  struct apple_t {
+    bool bootstrap_enabled;
+    std::string expected_team_id;
+    std::string expected_bundle_id;
+    std::string app_attest_environment;
+    std::string app_attest_root_cert;
+
+    std::string cloudkit_container_id;
+    std::string cloudkit_environment;
+    std::string cloudkit_record_type;
+    std::string cloudkit_zone;
+
+    std::string cloudkit_certificate_field;
+    std::string cloudkit_certificate_fingerprint_field;
+    std::string cloudkit_device_id_field;
+    std::string cloudkit_device_name_field;
+    std::string cloudkit_account_subject_field;
+    std::string cloudkit_app_attest_key_id_field;
+    std::string cloudkit_platform_field;
+    std::string cloudkit_app_version_field;
+
+    std::string cloudkit_auth_url;
+    std::string cloudkit_token_url;
+    std::string cloudkit_client_id;
+    std::string cloudkit_client_secret;
+    std::string cloudkit_scope;
+    std::string cloudkit_redirect_path;
+    std::string cloudkit_auth_header_name;
+    std::string cloudkit_auth_header_value;
+    std::string cloudkit_access_token;
+    std::string cloudkit_refresh_token;
+    std::string cloudkit_id_token;
+    std::string cloudkit_web_auth_token;
+    std::string cloudkit_cookie_header;
+    std::string cloudkit_owner_record_name;
+    std::string cloudkit_owner_subject;
+    std::string cloudkit_session_file;
+
+    std::chrono::seconds cloudkit_sync_interval;
+    bool cloudkit_periodic_sync;
+    bool cloudkit_auto_open_browser;
+  };
+
   struct input_t {
     std::unordered_map<int, int> keybindings;
 
@@ -294,6 +337,7 @@ namespace config {
   extern audio_t audio;
   extern stream_t stream;
   extern nvhttp_t nvhttp;
+  extern apple_t apple;
   extern input_t input;
   extern sunshine_t sunshine;
 

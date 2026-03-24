@@ -26,6 +26,7 @@
 
 // local includes
 #include "config.h"
+#include "apple_bootstrap.h"
 #include "display_device.h"
 #include "file_handler.h"
 #include "globals.h"
@@ -225,6 +226,89 @@ namespace nvhttp {
     if (named_cert_p->enrollment_method.empty()) {
       named_cert_p->enrollment_method = std::string(default_enrollment_method);
     }
+
+    if (named_cert_p->app_attest_environment.empty() && !config::apple.app_attest_environment.empty()) {
+      named_cert_p->app_attest_environment = config::apple.app_attest_environment;
+    }
+  }
+
+  int trust_rank(crypto::client_trust_status_t status) {
+    switch (status) {
+      case crypto::client_trust_status_t::trusted:
+        return 3;
+      case crypto::client_trust_status_t::denied:
+        return 2;
+      case crypto::client_trust_status_t::pending_bootstrap:
+        return 1;
+    }
+
+    return 0;
+  }
+
+  void merge_missing_metadata(const p_named_cert_t &target, const p_named_cert_t &source) {
+    if (target->uuid.empty()) {
+      target->uuid = source->uuid;
+    }
+    if (target->name.empty()) {
+      target->name = source->name;
+    }
+    if (target->display_mode.empty()) {
+      target->display_mode = source->display_mode;
+    }
+    if (target->enrollment_method.empty()) {
+      target->enrollment_method = source->enrollment_method;
+    }
+    if (target->cert_fingerprint.empty()) {
+      target->cert_fingerprint = source->cert_fingerprint;
+    }
+    if (target->device_id.empty()) {
+      target->device_id = source->device_id;
+    }
+    if (target->account_subject.empty()) {
+      target->account_subject = source->account_subject;
+    }
+    if (target->app_attest_key_id.empty()) {
+      target->app_attest_key_id = source->app_attest_key_id;
+    }
+    if (target->platform.empty()) {
+      target->platform = source->platform;
+    }
+    if (target->app_version.empty()) {
+      target->app_version = source->app_version;
+    }
+    if (target->cloudkit_record_name.empty()) {
+      target->cloudkit_record_name = source->cloudkit_record_name;
+    }
+    if (target->cloudkit_zone.empty()) {
+      target->cloudkit_zone = source->cloudkit_zone;
+    }
+    if (target->cloudkit_owner_record_name.empty()) {
+      target->cloudkit_owner_record_name = source->cloudkit_owner_record_name;
+    }
+    if (target->cloudkit_last_sync.empty()) {
+      target->cloudkit_last_sync = source->cloudkit_last_sync;
+    }
+    if (target->app_attest_environment.empty()) {
+      target->app_attest_environment = source->app_attest_environment;
+    }
+    if (target->app_attest_public_key_pem.empty()) {
+      target->app_attest_public_key_pem = source->app_attest_public_key_pem;
+    }
+    if (target->app_attest_receipt.empty()) {
+      target->app_attest_receipt = source->app_attest_receipt;
+    }
+    if (target->app_attest_counter == 0) {
+      target->app_attest_counter = source->app_attest_counter;
+    }
+    if (!target->perm) {
+      target->perm = source->perm;
+    }
+    if (target->do_cmds.empty()) {
+      target->do_cmds = source->do_cmds;
+    }
+    if (target->undo_cmds.empty()) {
+      target->undo_cmds = source->undo_cmds;
+    }
   }
 
   void persist_client_state() {
@@ -308,6 +392,46 @@ namespace nvhttp {
 
         if (!named_cert_p->app_attest_key_id.empty()) {
           named_cert_node["app_attest_key_id"] = named_cert_p->app_attest_key_id;
+        }
+
+        if (!named_cert_p->platform.empty()) {
+          named_cert_node["platform"] = named_cert_p->platform;
+        }
+
+        if (!named_cert_p->app_version.empty()) {
+          named_cert_node["app_version"] = named_cert_p->app_version;
+        }
+
+        if (!named_cert_p->cloudkit_record_name.empty()) {
+          named_cert_node["cloudkit_record_name"] = named_cert_p->cloudkit_record_name;
+        }
+
+        if (!named_cert_p->cloudkit_zone.empty()) {
+          named_cert_node["cloudkit_zone"] = named_cert_p->cloudkit_zone;
+        }
+
+        if (!named_cert_p->cloudkit_owner_record_name.empty()) {
+          named_cert_node["cloudkit_owner_record_name"] = named_cert_p->cloudkit_owner_record_name;
+        }
+
+        if (!named_cert_p->cloudkit_last_sync.empty()) {
+          named_cert_node["cloudkit_last_sync"] = named_cert_p->cloudkit_last_sync;
+        }
+
+        if (!named_cert_p->app_attest_environment.empty()) {
+          named_cert_node["app_attest_environment"] = named_cert_p->app_attest_environment;
+        }
+
+        if (!named_cert_p->app_attest_public_key_pem.empty()) {
+          named_cert_node["app_attest_public_key_pem"] = named_cert_p->app_attest_public_key_pem;
+        }
+
+        if (!named_cert_p->app_attest_receipt.empty()) {
+          named_cert_node["app_attest_receipt"] = named_cert_p->app_attest_receipt;
+        }
+
+        if (named_cert_p->app_attest_counter > 0) {
+          named_cert_node["app_attest_counter"] = named_cert_p->app_attest_counter;
         }
 
         // Add "do" commands if available.
@@ -413,6 +537,16 @@ namespace nvhttp {
         named_cert_p->device_id = el.value("device_id", "");
         named_cert_p->account_subject = el.value("account_subject", "");
         named_cert_p->app_attest_key_id = el.value("app_attest_key_id", "");
+        named_cert_p->platform = el.value("platform", "");
+        named_cert_p->app_version = el.value("app_version", "");
+        named_cert_p->cloudkit_record_name = el.value("cloudkit_record_name", "");
+        named_cert_p->cloudkit_zone = el.value("cloudkit_zone", "");
+        named_cert_p->cloudkit_owner_record_name = el.value("cloudkit_owner_record_name", "");
+        named_cert_p->cloudkit_last_sync = el.value("cloudkit_last_sync", "");
+        named_cert_p->app_attest_environment = el.value("app_attest_environment", "");
+        named_cert_p->app_attest_public_key_pem = el.value("app_attest_public_key_pem", "");
+        named_cert_p->app_attest_receipt = el.value("app_attest_receipt", "");
+        named_cert_p->app_attest_counter = el.value("app_attest_counter", 0u);
         // Load command entries for "do" and "undo" keys.
         named_cert_p->do_cmds = extract_command_entries(el, "do");
         named_cert_p->undo_cmds = extract_command_entries(el, "undo");
@@ -445,14 +579,35 @@ namespace nvhttp {
     client_t &client = client_root;
     normalize_named_cert(named_cert_p, named_cert_p->enrollment_method.empty() ? "legacy_pin"sv : std::string_view {named_cert_p->enrollment_method});
 
+    auto merged_named_cert = std::make_shared<crypto::named_cert_t>(*named_cert_p);
+
+    for (const auto &existing_named_cert_p : client.named_devices) {
+      if (existing_named_cert_p->cert == merged_named_cert->cert ||
+          (!merged_named_cert->cert_fingerprint.empty() && existing_named_cert_p->cert_fingerprint == merged_named_cert->cert_fingerprint)) {
+        merge_missing_metadata(merged_named_cert, existing_named_cert_p);
+        if (trust_rank(existing_named_cert_p->trust_status) > trust_rank(merged_named_cert->trust_status)) {
+          merged_named_cert->trust_status = existing_named_cert_p->trust_status;
+          merged_named_cert->enrollment_method = existing_named_cert_p->enrollment_method;
+        }
+        if (existing_named_cert_p->trust_status == crypto::client_trust_status_t::trusted) {
+          merged_named_cert->perm = existing_named_cert_p->perm;
+          merged_named_cert->enable_legacy_ordering = existing_named_cert_p->enable_legacy_ordering;
+          merged_named_cert->allow_client_commands = existing_named_cert_p->allow_client_commands;
+          merged_named_cert->always_use_virtual_display = existing_named_cert_p->always_use_virtual_display;
+          merged_named_cert->do_cmds = existing_named_cert_p->do_cmds;
+          merged_named_cert->undo_cmds = existing_named_cert_p->undo_cmds;
+        }
+      }
+    }
+
     client.named_devices.erase(
       std::remove_if(std::begin(client.named_devices), std::end(client.named_devices), [&](const auto &existing_named_cert_p) {
-        return existing_named_cert_p->cert == named_cert_p->cert ||
-               (!named_cert_p->cert_fingerprint.empty() && existing_named_cert_p->cert_fingerprint == named_cert_p->cert_fingerprint);
+        return existing_named_cert_p->cert == merged_named_cert->cert ||
+               (!merged_named_cert->cert_fingerprint.empty() && existing_named_cert_p->cert_fingerprint == merged_named_cert->cert_fingerprint);
       }),
       std::end(client.named_devices)
     );
-    client.named_devices.push_back(named_cert_p);
+    client.named_devices.push_back(merged_named_cert);
 
     persist_client_state();
   }
@@ -914,10 +1069,12 @@ namespace nvhttp {
 
   apple_verification_result_t verify_apple_bootstrap_request(const apple_verification_request_t &request) {
     if (request.assertion.empty()) {
-      return {
-        .status = apple_verification_status_t::invalid_request,
-        .message = "Missing or invalid assertion",
-      };
+      if (request.attestation.empty()) {
+        return {
+          .status = apple_verification_status_t::invalid_request,
+          .message = "Missing attestation or assertion payload",
+        };
+      }
     }
 
     if (request.app_attest_key_id.empty()) {
@@ -968,6 +1125,18 @@ namespace nvhttp {
         }
         if (!app_attest_key_id.empty()) {
           named_cert_p->app_attest_key_id = std::string(app_attest_key_id);
+        }
+        if (!verification_result.app_attest_public_key_pem.empty()) {
+          named_cert_p->app_attest_public_key_pem = verification_result.app_attest_public_key_pem;
+        }
+        if (!verification_result.app_attest_receipt.empty()) {
+          named_cert_p->app_attest_receipt = verification_result.app_attest_receipt;
+        }
+        if (!verification_result.app_attest_environment.empty()) {
+          named_cert_p->app_attest_environment = verification_result.app_attest_environment;
+        }
+        if (verification_result.app_attest_counter) {
+          named_cert_p->app_attest_counter = *verification_result.app_attest_counter;
         }
         persist_client_state();
         return true;
@@ -1042,9 +1211,13 @@ namespace nvhttp {
       .challenge_id = challenge_id,
       .challenge = session->challenge,
       .cert_fingerprint = cert_fingerprint,
+      .attestation = body.value("attestation", ""),
       .assertion = body.value("assertion", ""),
+      .client_data = body.value("client_data", ""),
       .app_attest_key_id = body.value("app_attest_key_id", ""),
       .account_subject = body.value("account_subject", ""),
+      .known_app_attest_public_key_pem = named_cert_p->app_attest_public_key_pem,
+      .known_app_attest_counter = named_cert_p->app_attest_counter > 0 ? std::optional<uint32_t> {named_cert_p->app_attest_counter} : std::nullopt,
     };
 
     auto verification_result = verify_apple_bootstrap_request(verification_request);
@@ -1081,7 +1254,10 @@ namespace nvhttp {
             {"challenge_id", challenge_id},
             {"cert_fingerprint", cert_fingerprint},
             {"account_subject", account_subject},
-            {"app_attest_key_id", app_attest_key_id}
+            {"app_attest_key_id", app_attest_key_id},
+            {"app_attest_environment", verification_result.app_attest_environment},
+            {"has_app_attest_public_key", !verification_result.app_attest_public_key_pem.empty()},
+            {"app_attest_counter", verification_result.app_attest_counter.value_or(named_cert_p->app_attest_counter)}
           },
           .promoted = true,
         };
@@ -1609,6 +1785,39 @@ namespace nvhttp {
 
       if (!named_cert->app_attest_key_id.empty()) {
         named_cert_node["app_attest_key_id"] = named_cert->app_attest_key_id;
+      }
+
+      if (!named_cert->platform.empty()) {
+        named_cert_node["platform"] = named_cert->platform;
+      }
+
+      if (!named_cert->app_version.empty()) {
+        named_cert_node["app_version"] = named_cert->app_version;
+      }
+
+      if (!named_cert->cloudkit_record_name.empty()) {
+        named_cert_node["cloudkit_record_name"] = named_cert->cloudkit_record_name;
+      }
+
+      if (!named_cert->cloudkit_zone.empty()) {
+        named_cert_node["cloudkit_zone"] = named_cert->cloudkit_zone;
+      }
+
+      if (!named_cert->cloudkit_owner_record_name.empty()) {
+        named_cert_node["cloudkit_owner_record_name"] = named_cert->cloudkit_owner_record_name;
+      }
+
+      if (!named_cert->cloudkit_last_sync.empty()) {
+        named_cert_node["cloudkit_last_sync"] = named_cert->cloudkit_last_sync;
+      }
+
+      if (!named_cert->app_attest_environment.empty()) {
+        named_cert_node["app_attest_environment"] = named_cert->app_attest_environment;
+      }
+
+      named_cert_node["has_app_attest_public_key"] = !named_cert->app_attest_public_key_pem.empty();
+      if (named_cert->app_attest_counter > 0) {
+        named_cert_node["app_attest_counter"] = named_cert->app_attest_counter;
       }
 
       // Add "do" commands if available
@@ -2269,6 +2478,16 @@ namespace nvhttp {
       load_state();
     }
 
+    apple_bootstrap::initialize();
+    set_apple_verification_hook(apple_bootstrap::verify_request);
+    auto sync_result = apple_bootstrap::sync_pending_devices();
+    for (auto &pending_device : sync_result.pending_devices) {
+      upsert_client(pending_device.named_cert);
+    }
+    if (!sync_result.success && !sync_result.message.empty()) {
+      BOOST_LOG(warning) << "Apple CloudKit sync did not complete during startup: "sv << sync_result.message;
+    }
+
     auto pkey = file_handler::read_file(config::nvhttp.pkey.c_str());
     auto cert = file_handler::read_file(config::nvhttp.cert.c_str());
     setup(pkey, cert);
@@ -2411,6 +2630,8 @@ namespace nvhttp {
 
     ssl.join();
     tcp.join();
+    clear_apple_verification_hook();
+    apple_bootstrap::shutdown();
   }
 
   std::string request_otp(const std::string& passphrase, const std::string& deviceName) {

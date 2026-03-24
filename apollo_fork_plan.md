@@ -31,8 +31,18 @@ The purpose of the fork is therefore not to replace Apollo's trust model. The pu
 - Each Apple client also generates an App Attest key on-device.
 - The client uploads its public Apollo certificate, App Attest key ID, and related metadata to the user's CloudKit data.
 - Apollo treats CloudKit as pending registration and discovery only, not immediate trust.
-- A pending Apple device becomes trusted only after a live App Attest challenge/response succeeds over HTTPS when that client first contacts the host.
+- A pending Apple device becomes trusted only after a live CloudKit-bound App Attest verification succeeds over HTTPS when that client first contacts the host.
 - After that first trust activation, Apollo continues using its normal certificate-based trust and auth flow.
+
+### Implementation note
+The current host implementation now includes:
+- persisted CloudKit and App Attest metadata on device records
+- a dedicated App Attest verifier module
+- a dedicated Apple bootstrap module for CloudKit auth/session handling and pending-device sync
+- admin API endpoints for CloudKit auth status, auth start, callback completion, and manual sync
+- startup CloudKit sync into `pending_bootstrap` devices
+
+The remaining risk is not architectural scope. It is the exact Apple web-auth credential shape for the Windows-host CloudKit session, which may still require adjustment once exercised against the real Apple flow.
 
 ### Current scope
 This document is intentionally focused on:
@@ -66,7 +76,7 @@ The desired trust model is:
 2. the Apollo client private key never leaves the client device
 3. the host stores trusted Apollo client identities explicitly
 4. CloudKit registration only makes a device visible as pending, not trusted
-5. a live App Attest exchange on first host contact is what turns the pending Apollo certificate into a trusted Apollo certificate
+5. a live App Attest attestation on first host contact is what turns the pending Apollo certificate into a trusted Apollo certificate
 6. once trusted, the Apollo client certificate remains the actual identity Apollo uses for GameStream auth
 7. future sensitive boundaries can optionally require fresh App Attest assertions in addition to the trusted Apollo certificate
 
@@ -105,8 +115,8 @@ Introduce a new Apple bootstrap path:
 5. Apollo observes or syncs that CloudKit data and creates a pending device record locally.
 6. Apollo does not trust that record yet.
 7. When the client first contacts Apollo over HTTPS, Apollo issues a live App Attest challenge.
-8. The client answers using the App Attest key and enough metadata to bind the response to the pending Apollo certificate.
-9. If verification succeeds, Apollo inserts the Apollo certificate into its normal trusted-client certificate store.
+8. The client answers using App Attest material and enough metadata to bind the response to the pending Apollo certificate.
+9. If verification succeeds, Apollo inserts the Apollo certificate into its normal trusted-client certificate store and persists the verified App Attest public key metadata for later assertions.
 10. Future GameStream auth continues through Apollo's existing certificate-based flow.
 
 ### Important design constraint
@@ -115,7 +125,7 @@ The trust anchor for streaming must remain device key material known to the host
 In this fork, that trust anchor remains the Apollo client certificate, not the App Attest key.
 
 ### Important CloudKit rule
-CloudKit is pending registration and discovery only.
+CloudKit is pending registration, discovery, and user-binding only.
 
 CloudKit must never be treated as sufficient proof to trust a client certificate.
 
@@ -145,7 +155,7 @@ Optionally disable legacy PIN pairing in environments that use only the custom c
 ## Functional requirements
 
 ### FR-1: account-backed bootstrap
-Apollo must support account-backed bootstrap for Apple clients using CloudKit pending registration plus a first-contact live App Attest verification flow.
+Apollo must support account-backed bootstrap for Apple clients using CloudKit pending registration plus a first-contact live App Attest verification flow, with the Windows host authenticating to CloudKit through web APIs.
 
 ### FR-2: per-device identity
 Each client installation must have a unique Apollo client certificate/keypair.
@@ -323,7 +333,9 @@ POST /api/apple/bootstrap/activate
 ```json
 {
   "challenge_id": "...",
+  "attestation": "...",
   "assertion": "...",
+  "client_data": "{\"challenge\":\"...\",\"cert_fingerprint\":\"sha256:...\"}",
   "app_attest_key_id": "...",
   "account_subject": "..."
 }
@@ -759,11 +771,13 @@ This avoids a dangerous transition state where a pending device could reach exis
 
 ### Milestone 2: Apple verification
 - resolve the relevant CloudKit account identity inputs
-- verify App Attest challenge/response
+- verify first-contact App Attest attestation and later assertions
 - add config for expected Apple app and environment identifiers
+- persist verified App Attest public key, receipt, environment, and counter metadata
 
 ### Milestone 3: CloudKit pending registration plus bootstrap API
 - ingest or sync pending CloudKit registrations
+- implement Windows-host CloudKit web auth with browser redirect back to localhost
 - implement live bootstrap challenge and activate endpoints
 - create pending and trusted records
 - enforce trust policy

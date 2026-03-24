@@ -26,6 +26,7 @@
 
 // local includes
 #include "config.h"
+#include "apple_bootstrap.h"
 #include "confighttp.h"
 #include "crypto.h"
 #include "display_device.h"
@@ -92,6 +93,14 @@ namespace confighttp {
     headers.emplace("X-Frame-Options", "DENY");
     headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
     response->write(output_tree.dump(), headers);
+  }
+
+  std::unordered_map<std::string, std::string> to_string_map(const args_t &args) {
+    std::unordered_map<std::string, std::string> result;
+    for (const auto &[key, value] : args) {
+      result.emplace(key, value);
+    }
+    return result;
   }
 
   /**
@@ -1154,6 +1163,86 @@ namespace confighttp {
     response->write(SimpleWeb::StatusCode::success_ok, content, headers);
   }
 
+  void getAppleCloudKitStatus(resp_https_t response, req_https_t request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+    nlohmann::json output_tree;
+    output_tree["status"] = true;
+    output_tree["cloudkit"] = apple_bootstrap::get_auth_status();
+    send_response(response, output_tree);
+  }
+
+  void startAppleCloudKitAuth(resp_https_t response, req_https_t request) {
+    if (!validateContentType(response, request, "application/json") || !authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+    bool open_browser = true;
+
+    try {
+      std::stringstream ss;
+      ss << request->content.rdbuf();
+      if (!ss.str().empty()) {
+        auto input_tree = nlohmann::json::parse(ss.str());
+        open_browser = input_tree.value("open_browser", true);
+      }
+    } catch (const std::exception &error) {
+      bad_request(response, request, error.what());
+      return;
+    }
+
+    auto result = apple_bootstrap::start_auth_flow(open_browser);
+    result["status"] = result.value("status", false);
+    send_response(response, result);
+  }
+
+  void completeAppleCloudKitAuth(resp_https_t response, req_https_t request) {
+    print_req(request);
+    auto result = apple_bootstrap::handle_auth_callback(to_string_map(request->parse_query_string()));
+
+    if (request->path.find("/api/") != std::string::npos) {
+      send_response(response, result);
+      return;
+    }
+
+    auto success = result.value("status", false);
+    std::ostringstream html;
+    html << "<html><body><h1>Apple CloudKit " << (success ? "authorization completed" : "authorization failed") << "</h1>";
+    if (result.contains("message")) {
+      html << "<p>" << result["message"].get<std::string>() << "</p>";
+    }
+    html << "<p>You can close this tab and return to Apollo.</p></body></html>";
+    SimpleWeb::CaseInsensitiveMultimap headers;
+    headers.emplace("Content-Type", "text/html; charset=utf-8");
+    response->write(success ? SimpleWeb::StatusCode::success_ok : SimpleWeb::StatusCode::client_error_bad_request, html.str(), headers);
+    response->close_connection_after_response = true;
+  }
+
+  void syncAppleCloudKitPending(resp_https_t response, req_https_t request) {
+    if (!validateContentType(response, request, "application/json") || !authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+    auto result = apple_bootstrap::sync_pending_devices();
+    for (auto &pending_device : result.pending_devices) {
+      nvhttp::upsert_client(pending_device.named_cert);
+    }
+
+    nlohmann::json output_tree;
+    output_tree["status"] = result.success;
+    output_tree["authenticated"] = result.authenticated;
+    output_tree["discovered"] = result.discovered;
+    output_tree["updated"] = result.updated;
+    output_tree["skipped"] = result.skipped;
+    output_tree["message"] = result.message;
+    send_response(response, output_tree);
+  }
+
   /**
    * @brief Update existing credentials.
    * @param response The HTTP response object.
@@ -1543,6 +1632,10 @@ namespace confighttp {
     server.resource["^/api/config$"]["GET"] = getConfig;
     server.resource["^/api/config$"]["POST"] = saveConfig;
     server.resource["^/api/configLocale$"]["GET"] = getLocale;
+    server.resource["^/api/apple/cloudkit/status$"]["GET"] = getAppleCloudKitStatus;
+    server.resource["^/api/apple/cloudkit/auth/start$"]["POST"] = startAppleCloudKitAuth;
+    server.resource["^/api/apple/cloudkit/callback$"]["GET"] = completeAppleCloudKitAuth;
+    server.resource["^/api/apple/cloudkit/sync$"]["POST"] = syncAppleCloudKitPending;
     server.resource["^/api/restart$"]["POST"] = restart;
     server.resource["^/api/quit$"]["POST"] = quit;
     server.resource["^/api/reset-display-device-persistence$"]["POST"] = resetDisplayDevicePersistence;
